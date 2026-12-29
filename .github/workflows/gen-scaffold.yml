@@ -4,11 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       target_dir:
-        description: "Directory to scaffold into (relative to repo root)"
+        description: "Directory to scaffold into (relative to repository root)"
         required: false
         default: "."
         type: string
-
       commit_back:
         description: "Commit generated files back to the branch"
         required: false
@@ -29,83 +28,86 @@ concurrency:
 
 jobs:
   scaffold:
-    name: Run gen.sh
+    name: Generate files with gen.sh
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Diagnostics
-        run: |
-          echo "event      : ${{ github.event_name }}"
-          echo "ref        : ${{ github.ref }}"
-          echo "ref_name   : ${{ github.ref_name }}"
-          echo "sha        : ${{ github.sha }}"
-          echo "workspace  : $GITHUB_WORKSPACE"
-          echo "--- top-level tree ---"
-          ls -la
-          echo "--- presence check ---"
-          test -f gen.sh && echo "gen.sh            : present" || echo "gen.sh            : MISSING"
-          test -f .github/workflows/gen-scaffold.yml && echo "workflow file     : present" || echo "workflow file     : MISSING"
-          echo "--- input values ---"
-          echo "target_dir : '${{ inputs.target_dir }}'"
-          echo "commit_back: '${{ inputs.commit_back }}'"
-
-      - name: Verify gen.sh
+      - name: Validate generator
         run: |
           set -euo pipefail
-          test -f gen.sh || { echo "::error::gen.sh not found in repo root"; exit 1; }
-          chmod +x gen.sh
+          test -f gen.sh
           bash -n gen.sh
-          echo "gen.sh: syntax ok"
+          echo "gen.sh syntax check passed"
 
-      - name: Run gen.sh
+      - name: Run generator
         env:
-          TARGET_DIR: ${{ inputs.target_dir }}
+          TARGET_DIR_INPUT: ${{ inputs.target_dir }}
         run: |
           set -euo pipefail
-          echo "==> before gen.sh"
-          git status --short || true
-          echo "==> running gen.sh"
-          ./gen.sh "${TARGET_DIR:-.}"
-          echo "==> after gen.sh"
-          git status --short
-          echo "==> generated files"
-          ls -la .github/workflows/ .github/scripts/ 2>/dev/null || true
-          test -f .github/workflows/deobfuscate.yml && echo "deobfuscate.yml : created" || echo "deobfuscate.yml : MISSING"
-          test -f .github/scripts/run-deob.sh     && echo "run-deob.sh     : created" || echo "run-deob.sh     : MISSING"
-          test -f README.md                        && echo "README.md       : created" || echo "README.md       : MISSING"
 
-      - name: Upload scaffold artifact
+          TARGET_DIR="${TARGET_DIR_INPUT:-.}"
+          case "$TARGET_DIR" in
+            /*|..|../*|*/../*|*/..)
+              echo "::error::target_dir must stay inside the repository"
+              exit 1
+              ;;
+          esac
+
+          mkdir -p "$TARGET_DIR"
+          echo "Generating files in: $TARGET_DIR"
+          bash ./gen.sh "$TARGET_DIR"
+
+          echo "Generated file verification:"
+          test -s "$TARGET_DIR/.github/workflows/deobfuscate.yml"
+          test -s "$TARGET_DIR/.github/scripts/run-deob.sh"
+          test -s "$TARGET_DIR/README.md"
+          bash -n "$TARGET_DIR/.github/scripts/run-deob.sh"
+
+          ls -lh "$TARGET_DIR/.github/workflows/deobfuscate.yml" \
+                 "$TARGET_DIR/.github/scripts/run-deob.sh" \
+                 "$TARGET_DIR/README.md"
+
+      - name: Upload generated files
         if: always()
+        env:
+          TARGET_DIR_INPUT: ${{ inputs.target_dir }}
         uses: actions/upload-artifact@v4
         with:
-          name: scaffold-${{ github.run_number }}
+          name: luraph-scaffold-${{ github.run_number }}
           path: |
-            .github/workflows/deobfuscate.yml
-            .github/scripts/run-deob.sh
-            README.md
+            ${{ inputs.target_dir || '.' }}/.github/workflows/deobfuscate.yml
+            ${{ inputs.target_dir || '.' }}/.github/scripts/run-deob.sh
+            ${{ inputs.target_dir || '.' }}/README.md
           if-no-files-found: warn
           retention-days: 30
 
       - name: Commit generated files
         if: ${{ github.event_name == 'push' || inputs.commit_back == true }}
+        env:
+          TARGET_DIR_INPUT: ${{ inputs.target_dir }}
         run: |
           set -euo pipefail
-          git config user.name  "spinach-bot"
-          git config user.email "spinach-bot@users.noreply.github.com"
+          TARGET_DIR="${TARGET_DIR_INPUT:-.}"
 
-          git add -A -- .github/workflows/deobfuscate.yml .github/scripts/run-deob.sh README.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- \
+            "$TARGET_DIR/.github/workflows/deobfuscate.yml" \
+            "$TARGET_DIR/.github/scripts/run-deob.sh" \
+            "$TARGET_DIR/README.md"
 
           if git diff --cached --quiet; then
-            echo "nothing to commit — generated files already match repo"
+            echo "Generated files are already up to date."
             exit 0
           fi
 
-          git commit -m "chore: scaffold luraph v15.2 deobfuscator [skip ci]"
-          git push origin "HEAD:${{ github.ref_name }}"
+          git commit -m "chore: generate Luraph scaffold [skip ci]"
+          git push origin "HEAD:$GITHUB_REF_NAME"
