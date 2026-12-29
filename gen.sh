@@ -212,3 +212,23 @@ side artifacts.
 1. Push this repo to GitHub.
 2. **Actions -> Luraph v15.2 Deobfuscate from URL -> Run workflow**.
 3. Fill `script_url` with a raw URL, e.g.:
+
+
+4. The generated workflow accepts:
+   - `script_url`: raw URL to the input script.
+   - `output_name`: output filename without the extension.
+   - `engine_ref`: engine branch, tag, or commit.
+   - `depth`: nested layers to process.
+   - `engine_timeout`: timeout per sandbox run.
+   - `cfg_json`: optional JSON configuration.
+
+5. Download the workflow artifact from the completed Actions run. It contains
+   the downloaded input, generated output, and diagnostic logs when available.
+
+## Generated files
+
+- `.github/workflows/deobfuscate.yml` — manual deobfuscation workflow.
+- `.github/scripts/run-deob.sh` — fetch and execution wrapper.
+- `README.md` — this usage guide.
+
+Run `./gen.sh` again whenever you want to regenerate these scaffold files.
