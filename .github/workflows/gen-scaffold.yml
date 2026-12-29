@@ -1,0 +1,84 @@
+name: Generate Deobfuscator Scaffold
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_dir:
+        description: "Directory to scaffold into (relative to repo root)"
+        required: false
+        default: "."
+        type: string
+
+      commit_back:
+        description: "Commit generated files back to the branch"
+        required: false
+        default: true
+        type: boolean
+
+  push:
+    paths:
+      - "gen.sh"
+      - ".github/workflows/gen-scaffold.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gen-scaffold-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scaffold:
+    name: Run gen.sh
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify gen.sh
+        run: |
+          test -f gen.sh || { echo "gen.sh not found in repo root"; exit 1; }
+          chmod +x gen.sh
+          head -1 gen.sh
+
+      - name: Run gen.sh
+        run: ./gen.sh "${TARGET_DIR:-.}"
+        env:
+          TARGET_DIR: ${{ inputs.target_dir }}
+
+      - name: Show generated tree
+        run: |
+          echo "--- git status ---"
+          git status --short
+          echo "--- generated files ---"
+          ls -la .github/workflows .github/scripts 2>/dev/null || true
+
+      - name: Upload scaffold artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scaffold-${{ github.run_number }}
+          path: |
+            .github/workflows/deobfuscate.yml
+            .github/scripts/run-deob.sh
+            README.md
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Commit generated files
+        if: ${{ inputs.commit_back != false }}
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "nothing to commit"
+            exit 0
+          fi
+          git config user.name "spinach-bot"
+          git config user.email "spinach-bot@users.noreply.github.com"
+          git add -A .github/workflows/deobfuscate.yml .github/scripts/run-deob.sh README.md
+          git commit -m "chore: scaffold luraph v15.2 deobfuscator [skip ci]"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
