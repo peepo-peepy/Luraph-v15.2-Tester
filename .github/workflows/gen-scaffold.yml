@@ -38,28 +38,51 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.ref }}
           token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Diagnostics
+        run: |
+          echo "event      : ${{ github.event_name }}"
+          echo "ref        : ${{ github.ref }}"
+          echo "ref_name   : ${{ github.ref_name }}"
+          echo "sha        : ${{ github.sha }}"
+          echo "workspace  : $GITHUB_WORKSPACE"
+          echo "--- top-level tree ---"
+          ls -la
+          echo "--- presence check ---"
+          test -f gen.sh && echo "gen.sh            : present" || echo "gen.sh            : MISSING"
+          test -f .github/workflows/gen-scaffold.yml && echo "workflow file     : present" || echo "workflow file     : MISSING"
+          echo "--- input values ---"
+          echo "target_dir : '${{ inputs.target_dir }}'"
+          echo "commit_back: '${{ inputs.commit_back }}'"
 
       - name: Verify gen.sh
         run: |
-          test -f gen.sh || { echo "gen.sh not found in repo root"; exit 1; }
+          set -euo pipefail
+          test -f gen.sh || { echo "::error::gen.sh not found in repo root"; exit 1; }
           chmod +x gen.sh
-          head -1 gen.sh
+          bash -n gen.sh
+          echo "gen.sh: syntax ok"
 
       - name: Run gen.sh
-        run: ./gen.sh "${TARGET_DIR:-.}"
         env:
           TARGET_DIR: ${{ inputs.target_dir }}
-
-      - name: Show generated tree
         run: |
-          echo "--- git status ---"
+          set -euo pipefail
+          echo "==> before gen.sh"
+          git status --short || true
+          echo "==> running gen.sh"
+          ./gen.sh "${TARGET_DIR:-.}"
+          echo "==> after gen.sh"
           git status --short
-          echo "--- generated files ---"
-          ls -la .github/workflows .github/scripts 2>/dev/null || true
+          echo "==> generated files"
+          ls -la .github/workflows/ .github/scripts/ 2>/dev/null || true
+          test -f .github/workflows/deobfuscate.yml && echo "deobfuscate.yml : created" || echo "deobfuscate.yml : MISSING"
+          test -f .github/scripts/run-deob.sh     && echo "run-deob.sh     : created" || echo "run-deob.sh     : MISSING"
+          test -f README.md                        && echo "README.md       : created" || echo "README.md       : MISSING"
 
       - name: Upload scaffold artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: scaffold-${{ github.run_number }}
@@ -71,14 +94,18 @@ jobs:
           retention-days: 30
 
       - name: Commit generated files
-        if: ${{ inputs.commit_back != false }}
+        if: ${{ github.event_name == 'push' || inputs.commit_back == true }}
         run: |
-          if [ -z "$(git status --porcelain)" ]; then
-            echo "nothing to commit"
+          set -euo pipefail
+          git config user.name  "spinach-bot"
+          git config user.email "spinach-bot@users.noreply.github.com"
+
+          git add -A -- .github/workflows/deobfuscate.yml .github/scripts/run-deob.sh README.md
+
+          if git diff --cached --quiet; then
+            echo "nothing to commit — generated files already match repo"
             exit 0
           fi
-          git config user.name "spinach-bot"
-          git config user.email "spinach-bot@users.noreply.github.com"
-          git add -A .github/workflows/deobfuscate.yml .github/scripts/run-deob.sh README.md
+
           git commit -m "chore: scaffold luraph v15.2 deobfuscator [skip ci]"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          git push origin "HEAD:${{ github.ref_name }}"
