@@ -90,13 +90,18 @@ jobs:
           echo "==> generated files"
           find .github -type f | sort || true
           for p in \
-            .github/workflows-pending/deobfuscate.yml \
-            .github/scripts/run-deob.sh \
-            install-workflows.sh \
+            src/luraph_deob/core.py \
+            src/luraph_deob/lexer.py \
+            src/luraph_deob/parser.py \
+            tests/fixture_vm.lua \
+            tests/run_tests.py \
+            .github/workflows/deobf.yml \
             README.md
           do
-            test -f "$p" && echo "  $p : created" || echo "  $p : MISSING"
+            test -f "$p" && echo "  $p : present" || { echo "  $p : MISSING"; exit 1; }
           done
+          echo "==> run generator tests"
+          python3 tests/run_tests.py
 
       - name: Upload scaffold artifact
         if: always()
@@ -125,10 +130,9 @@ jobs:
           # Pathspec errors under `set -e` are fatal, so filter first.
           paths=()
           for p in \
-            .github/workflows-pending/deobfuscate.yml \
-            .github/workflows-pending/README.md \
-            .github/scripts/run-deob.sh \
-            install-workflows.sh \
+            src/luraph_deob/ \
+            tests/ \
+            .github/workflows/deobf.yml \
             README.md
           do
             if [ -e "$p" ]; then
