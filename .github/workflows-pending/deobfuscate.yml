@@ -32,6 +32,12 @@ on:
         default: "main"
         type: string
 
+      dumper_ref:
+        description: "Prometheus-WeAre-Devs-Dumper ref — pin to a commit SHA"
+        required: false
+        default: "main"
+        type: string
+
       depth:
         description: "Luraph nested VM layers to follow"
         required: false
@@ -102,13 +108,27 @@ jobs:
           path: engine
           fetch-depth: 1
 
-      - name: Checkout Prometheus deobfuscator (original, no fork)
+      - name: Checkout Prometheus deobfuscator (biggesttard)
         uses: actions/checkout@v4
         with:
           repository: biggesttard/prometheus-deobfuscator
           ref: ${{ inputs.prometheus_ref }}
           path: engine-prometheus
           fetch-depth: 1
+
+      - name: Checkout Prometheus-WeAre-Devs-Dumper (Medium fallback)
+        uses: actions/checkout@v4
+        with:
+          repository: hutaoshusband/Prometheus-WeAre-Devs-Dumper
+          ref: ${{ inputs.dumper_ref }}
+          path: dumper-medium
+          fetch-depth: 1
+
+      - name: Install Lua 5.1 for dumper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1
+          lua5.1 -v
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
