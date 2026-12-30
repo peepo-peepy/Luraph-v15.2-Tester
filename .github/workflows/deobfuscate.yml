@@ -139,7 +139,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
 
       # Cache the portable Luau executables: compiling them is the main
       # repeat-run cost. The key changes when the engine ref or build script changes.
