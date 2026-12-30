@@ -10,6 +10,7 @@ CFG_JSON="${CFG_JSON:-}"
 DEVIRT_ROOT_SEQ="${DEVIRT_ROOT_SEQ:-29}"
 DEVIRT_ROUNDS="${DEVIRT_ROUNDS:-600}"
 MAX_RUNS="${MAX_RUNS:-20}"
+OBFUSCATOR="${OBFUSCATOR:-auto}"
 
 OUTPUT_NAME="$(printf '%s' "$OUTPUT_NAME" | tr -c 'A-Za-z0-9._-' '_')"
 [ -n "$OUTPUT_NAME" ] || OUTPUT_NAME="deobfuscated"
@@ -21,6 +22,7 @@ LOG_DIR="$ROOT_DIR/logs"
 
 mkdir -p "$WORK_DIR" "$OUT_DIR" "$LOG_DIR"
 echo "==> output dir: $OUT_DIR"
+echo "==> obfuscator: $OBFUSCATOR"
 
 echo "==> downloading raw URL"
 curl -fL --retry 3 --retry-delay 2 --connect-timeout 30 \
@@ -30,47 +32,146 @@ curl -fL --retry 3 --retry-delay 2 --connect-timeout 30 \
 test -s "$WORK_DIR/input.luau"
 ls -lh "$WORK_DIR/input.luau"
 
-echo "==> detecting Luraph version"
-(
-  cd engine
-  node deob.js "$WORK_DIR/input.luau" --detect
-) 2>&1 | tee "$LOG_DIR/detect.log" || true
+# ---------------------------------------------------------------------------
+# detection
+# ---------------------------------------------------------------------------
+DETECTED="unknown"
 
-echo "==> snapshot engine/ before run"
-find engine -maxdepth 2 -type f -newer "$WORK_DIR/input.luau" 2>/dev/null | sort > "$LOG_DIR/before.txt" || true
-
-echo "==> running full deobfuscation"
-ARGS=(
-  --debug
-  --depth "$DEPTH"
-  --timeout "$ENGINE_TIMEOUT"
-  --devirt-rounds "$DEVIRT_ROUNDS"
-  --max-runs "$MAX_RUNS"
-  -o "$OUT_DIR/${OUTPUT_NAME}.lua"
-)
-
-if [ -n "$DEVIRT_ROOT_SEQ" ]; then
-  export DEVIRT_ROOT_SEQ
-  echo "==> DEVIRT_ROOT_SEQ=$DEVIRT_ROOT_SEQ"
+if [ "$OBFUSCATOR" = "auto" ] || [ "$OBFUSCATOR" = "luraph" ]; then
+  echo "==> detecting Luraph"
+  if (cd engine && node deob.js "$WORK_DIR/input.luau" --detect) 2>&1 \
+     | tee "$LOG_DIR/detect-luraph.log" \
+     | grep -qi 'luraph'; then
+    DETECTED="luraph"
+  fi
 fi
 
-if [ -n "$CFG_JSON" ]; then
-  printf '%s' "$CFG_JSON" > "$WORK_DIR/cfg.json"
-  ARGS+=(--cfg-json "@$WORK_DIR/cfg.json")
-  echo "==> cfg_json supplied"
-else
-  echo "==> no cfg_json supplied, running engine without --cfg-json"
+if [ "$OBFUSCATOR" = "auto" ] || [ "$OBFUSCATOR" = "prometheus" ]; then
+  echo "==> detecting Prometheus"
+  PROM_FAMILY="$(node -e '
+    const fs = require("fs");
+    try {
+      const { identify } = require("./engine-prometheus/src");
+      const src = fs.readFileSync(process.argv[1], "utf8");
+      const info = identify(src);
+      console.log(info && info.family ? info.family : "none");
+    } catch (e) {
+      console.log("none");
+    }
+  ' "$WORK_DIR/input.luau" 2>/dev/null || echo none)"
+
+  echo "    prometheus family: $PROM_FAMILY" | tee "$LOG_DIR/detect-prometheus.log"
+
+  if [ "$PROM_FAMILY" != "none" ]; then
+    if [ "$DETECTED" = "luraph" ]; then
+      echo "    both detected — keeping luraph unless OBFUSCATOR says otherwise"
+    else
+      DETECTED="prometheus"
+    fi
+  fi
 fi
 
-(
-  cd engine
-  node deob.js "$WORK_DIR/input.luau" "${ARGS[@]}"
-) 2>&1 | tee "$LOG_DIR/deob.log" || echo "::warning::engine exited non-zero, continuing to harvest outputs"
+if [ "$OBFUSCATOR" != "auto" ]; then
+  DETECTED="$OBFUSCATOR"
+  echo "==> forced obfuscator: $DETECTED"
+fi
 
+echo "==> detected: $DETECTED"
+
+case "$DETECTED" in
+  luraph|prometheus) ;;
+  *)
+    echo "::error::could not detect obfuscator; set obfuscator=luraph or obfuscator=prometheus"
+    exit 1
+    ;;
+esac
+
+# ---------------------------------------------------------------------------
+# luraph path
+# ---------------------------------------------------------------------------
+run_luraph() {
+  echo "==> running Luraph v15.2 deobfuscation"
+  find engine -maxdepth 2 -type f -newer "$WORK_DIR/input.luau" 2>/dev/null | sort > "$LOG_DIR/before.txt" || true
+
+  ARGS=(
+    --debug
+    --depth "$DEPTH"
+    --timeout "$ENGINE_TIMEOUT"
+    --devirt-rounds "$DEVIRT_ROUNDS"
+    --max-runs "$MAX_RUNS"
+    -o "$OUT_DIR/${OUTPUT_NAME}.lua"
+  )
+
+  if [ -n "$DEVIRT_ROOT_SEQ" ]; then
+    export DEVIRT_ROOT_SEQ
+    echo "==> DEVIRT_ROOT_SEQ=$DEVIRT_ROOT_SEQ"
+  fi
+
+  if [ -n "$CFG_JSON" ]; then
+    printf '%s' "$CFG_JSON" > "$WORK_DIR/cfg.json"
+    ARGS+=(--cfg-json "@$WORK_DIR/cfg.json")
+    echo "==> cfg_json supplied"
+  else
+    echo "==> no cfg_json supplied, running engine without --cfg-json"
+  fi
+
+  (cd engine && node deob.js "$WORK_DIR/input.luau" "${ARGS[@]}") 2>&1 \
+    | tee "$LOG_DIR/deob.log" \
+    || echo "::warning::Luraph engine exited non-zero, continuing to harvest outputs"
+}
+
+# ---------------------------------------------------------------------------
+# prometheus path — original biggesttard engine, no fork
+# ---------------------------------------------------------------------------
+run_prometheus() {
+  echo "==> running Prometheus deobfuscation"
+  find engine-prometheus -maxdepth 2 -type f -newer "$WORK_DIR/input.luau" 2>/dev/null | sort > "$LOG_DIR/before-prom.txt" || true
+
+  # Prometheus --timeout is milliseconds
+  PROM_TIMEOUT_MS=$(( ENGINE_TIMEOUT * 1000 ))
+
+  set +e
+  node engine-prometheus/bin/pdeobf.js "$WORK_DIR/input.luau" \
+    -o "$OUT_DIR/${OUTPUT_NAME}.lua" \
+    --timeout "$PROM_TIMEOUT_MS" \
+    --json --stats \
+    2>&1 | tee "$LOG_DIR/deob.log"
+  PROM_EXIT=${PIPESTATUS[0]}
+  set -e
+
+  if [ "$PROM_EXIT" -ne 0 ]; then
+    # The engine fails Medium with a clear error about newproxy cells in a
+    # flattened dispatcher. Weak / Cff / Vmify / Minify / Strong lift normally.
+    if grep -qiE 'newproxy|flattened dispatcher|Medium.*not (yet )?solved|not.*Medium' "$LOG_DIR/deob.log"; then
+      echo "::warning::Prometheus Medium level is not supported by the current engine — skipping"
+      echo "MEDIUM_UNSUPPORTED" > "$LOG_DIR/prom-status.txt"
+      # Remove any partial output so the commit step does not pick it up
+      rm -f "$OUT_DIR/${OUTPUT_NAME}.lua"
+      return 0
+    else
+      echo "::error::Prometheus deobfuscation failed (exit $PROM_EXIT)"
+      echo "FAILED" > "$LOG_DIR/prom-status.txt"
+      return 1
+    fi
+  fi
+
+  echo "OK" > "$LOG_DIR/prom-status.txt"
+  return 0
+}
+
+case "$DETECTED" in
+  luraph)     run_luraph ;;
+  prometheus) run_prometheus ;;
+esac
+
+# ---------------------------------------------------------------------------
+# harvest
+# ---------------------------------------------------------------------------
 echo "==> harvest: ensure build/libs has at least one .lua"
 if ! ls "$OUT_DIR"/*.lua >/dev/null 2>&1; then
-  echo "  no .lua in $OUT_DIR after engine run — searching engine/ for new files"
-  find engine -type f \( -name '*.lua' -o -name '*.luau' \) -newer "$WORK_DIR/input.luau" \
+  echo "  no .lua in $OUT_DIR after engine run — searching engine dirs for new files"
+  find engine engine-prometheus -type f \( -name '*.lua' -o -name '*.luau' \) \
+    -newer "$WORK_DIR/input.luau" \
     -exec cp -v {} "$OUT_DIR/" \; 2>&1 | tee -a "$LOG_DIR/deob.log" || true
 fi
 
@@ -82,6 +183,9 @@ if ! ls "$OUT_DIR"/*.lua >/dev/null 2>&1; then
   exit 1
 fi
 
+# ---------------------------------------------------------------------------
+# proto weight table (Luraph only)
+# ---------------------------------------------------------------------------
 PROTOS_JSON="$OUT_DIR/${OUTPUT_NAME}.lua.protos.json"
 if [ -f "$PROTOS_JSON" ]; then
   python3 - "$PROTOS_JSON" > "$LOG_DIR/root_seq.txt" <<'PY' || true
