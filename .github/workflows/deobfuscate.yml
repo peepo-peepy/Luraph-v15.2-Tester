@@ -98,7 +98,7 @@ jobs:
           name: luraph-deob-${{ github.run_number }}
           path: |
             work/
-            output/
+            build/
             logs/
           if-no-files-found: warn
           retention-days: 14
