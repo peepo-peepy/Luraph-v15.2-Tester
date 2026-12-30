@@ -709,7 +709,7 @@ def emit(program,header_comment='-- deobfuscated'):
         elif isinstance(ins,ir.IRJumpIf): lines.append(f"if {_fmt_operand(ins.cond)} then goto L{ins.target} end")
         elif isinstance(ins,ir.IRRet): lines.append('return '+', '.join(_fmt_operand(v) for v in ins.values))
         else: lines.append(f"-- unhandled {ins!r}")
-    return '\\n'.join(lines)+'\\n'
+    return '\n'.join(lines)+'\n'
 PYEOF
 
 cat > src/luraph_deob/core.py <<'PYEOF'
@@ -736,7 +736,7 @@ def _run_once(src):
         report.append(f"vm#{idx}: {len(seq)} instrs, {len(handlers)} handlers -> {sorted(handlers)}")
         program=optimize(lift(info,seq,consts or {},handlers),consts or {})
         chunks.append(emit(program,f"-- vm#{idx} deobfuscated"))
-    return ('\\n'.join(chunks)+'\\n' if chunks else None),report
+    return ('\n'.join(chunks)+'\n' if chunks else None),report
 
 def deobfuscate(src,verbose=False,rounds=1):
     report=[]; current=src; best=None
