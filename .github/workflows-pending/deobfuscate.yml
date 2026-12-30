@@ -1,4 +1,4 @@
-name: Luraph v15.2 Deobfuscate from URL
+name: Lua/Luau Deobfuscate from URL
 
 on:
   workflow_dispatch:
@@ -7,46 +7,67 @@ on:
         description: "Raw URL of the obfuscated .lua/.luau file"
         required: true
         type: string
+
+      obfuscator:
+        description: "auto | luraph | prometheus"
+        required: false
+        default: "auto"
+        type: string
+
       output_name:
         description: "Base name for the output file"
         required: false
         default: "deobfuscated"
         type: string
+
       engine_ref:
-        description: "Engine repo ref — pin to a commit SHA for reproducibility"
+        description: "Luraph engine ref — pin to a commit SHA"
         required: false
         default: "main"
         type: string
+
+      prometheus_ref:
+        description: "Prometheus engine ref — pin to a commit SHA"
+        required: false
+        default: "main"
+        type: string
+
       depth:
-        description: "Nested VM layers to follow"
+        description: "Luraph nested VM layers to follow"
         required: false
         default: "4"
         type: string
+
       engine_timeout:
-        description: "Seconds per sandbox run"
+        description: "Seconds per run (Prometheus converts to ms internally)"
         required: false
         default: "300"
         type: string
+
       devirt_root_seq:
-        description: "DEVIRT_ROOT_SEQ — proto seq to lift from, e.g. 29 or 33,29,32"
+        description: "Luraph DEVIRT_ROOT_SEQ — proto seq, e.g. 29 or 33,29,32"
         required: false
         default: "29"
         type: string
+
       devirt_rounds:
-        description: "Devirtualizer constant-collection rounds"
+        description: "Luraph devirtualizer rounds"
         required: false
         default: "600"
         type: string
+
       max_runs:
-        description: "Max sandbox run attempts to disable anti-tamper traps"
+        description: "Luraph sandbox attempts"
         required: false
         default: "20"
         type: string
+
       cfg_json:
-        description: 'Optional sandbox config JSON, e.g. {"__superz_game_id":123}'
+        description: 'Luraph sandbox config JSON, optional'
         required: false
         default: ""
         type: string
+
       commit_back:
         description: "Commit build/libs/ output back to the repository"
         required: false
@@ -57,7 +78,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: luraph-deob-${{ github.ref }}
+  group: lua-deob-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -81,6 +102,14 @@ jobs:
           path: engine
           fetch-depth: 1
 
+      - name: Checkout Prometheus deobfuscator (original, no fork)
+        uses: actions/checkout@v4
+        with:
+          repository: biggesttard/prometheus-deobfuscator
+          ref: ${{ inputs.prometheus_ref }}
+          path: engine-prometheus
+          fetch-depth: 1
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -102,6 +131,7 @@ jobs:
       - name: Fetch and deobfuscate
         env:
           SCRIPT_URL: ${{ inputs.script_url }}
+          OBFUSCATOR: ${{ inputs.obfuscator }}
           OUTPUT_NAME: ${{ inputs.output_name }}
           DEPTH: ${{ inputs.depth }}
           ENGINE_TIMEOUT: ${{ inputs.engine_timeout }}
@@ -138,14 +168,16 @@ jobs:
           fi
 
           git commit -m "chore: deobfuscated output for ${{ inputs.output_name }} [skip ci]"
+
           git pull --rebase origin "${{ github.ref_name }}" || true
+
           git push origin "HEAD:${{ github.ref_name }}"
 
       - name: Upload artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: luraph-deob-${{ github.run_number }}
+          name: lua-deob-${{ github.run_number }}
           path: |
             work/
             build/
