@@ -1,11 +1,19 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+TARGET="${1:-${TARGET_DIR:-.}}"
+if [[ "$TARGET" = /* ]]; then
+  ROOT="$TARGET"
+else
+  ROOT="$SCRIPT_ROOT/$TARGET"
+fi
+mkdir -p "$ROOT"
+ROOT="$(cd "$ROOT" && pwd)"
 cd "$ROOT"
 
-# Rebuild generated project files without deleting existing GitHub workflows.
-find . -mindepth 1 -maxdepth 1 ! -name 'gen.sh' ! -name '.github' -exec rm -rf -- {} +
+# Never wipe the target directory. Preserve .git, existing engines, workflows,
+# user files, and all unrelated project content; only write generated paths.
 mkdir -p src/luraph_deob tests .github/workflows
 
 cat > src/luraph_deob/__init__.py <<'PYEOF'
