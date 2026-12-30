@@ -41,9 +41,8 @@ jobs:
           set -euo pipefail
           if [ -z "${TOKEN:-}" ]; then
             echo "::error::WORKFLOW_TOKEN secret is not set."
-            echo "::error::Create a classic PAT with 'repo' + 'workflow' scopes"
-            echo "::error::(or a fine-grained PAT with Contents:write + Workflows:write)"
-            echo "::error::and add it as repository secret WORKFLOW_TOKEN."
+            echo "::error::Create a PAT with 'repo' scope (classic) or"
+            echo "::error::Contents:write (fine-grained), and add it as WORKFLOW_TOKEN."
             exit 1
           fi
           echo "WORKFLOW_TOKEN present (${#TOKEN} chars)"
@@ -63,13 +62,10 @@ jobs:
           echo "ref       : ${{ github.ref }}"
           echo "ref_name  : ${{ github.ref_name }}"
           echo "sha       : ${{ github.sha }}"
-          echo "actor     : ${{ github.actor }}"
           echo "--- tree ---"
           ls -la
           echo "--- presence ---"
           test -f gen.sh && echo "gen.sh            : present" || echo "gen.sh            : MISSING"
-          echo "--- remote auth check ---"
-          git config --get remote.origin.url
           echo "--- input values ---"
           echo "target_dir : '${{ inputs.target_dir }}'"
           echo "commit_back: '${{ inputs.commit_back }}'"
@@ -92,10 +88,15 @@ jobs:
           echo "==> git status after gen.sh"
           git status --short
           echo "==> generated files"
-          ls -la .github/workflows/ .github/scripts/ 2>/dev/null || true
-          test -f .github/workflows/deobfuscate.yml && echo "deobfuscate.yml : created" || echo "deobfuscate.yml : MISSING"
-          test -f .github/scripts/run-deob.sh     && echo "run-deob.sh     : created" || echo "run-deob.sh     : MISSING"
-          test -f README.md                        && echo "README.md       : created" || echo "README.md       : MISSING"
+          find .github -type f | sort || true
+          for p in \
+            .github/workflows-pending/deobfuscate.yml \
+            .github/scripts/run-deob.sh \
+            install-workflows.sh \
+            README.md
+          do
+            test -f "$p" && echo "  $p : created" || echo "  $p : MISSING"
+          done
 
       - name: Upload scaffold artifact
         if: always()
@@ -103,8 +104,9 @@ jobs:
         with:
           name: scaffold-${{ github.run_number }}
           path: |
-            .github/workflows/deobfuscate.yml
+            .github/workflows-pending/
             .github/scripts/run-deob.sh
+            install-workflows.sh
             README.md
           if-no-files-found: warn
           retention-days: 30
@@ -119,7 +121,30 @@ jobs:
           git config user.name  "spinach-bot"
           git config user.email "spinach-bot@users.noreply.github.com"
 
-          git add -A -- .github/workflows/deobfuscate.yml .github/scripts/run-deob.sh README.md
+          # Build the stage list only from paths that actually exist.
+          # Pathspec errors under `set -e` are fatal, so filter first.
+          paths=()
+          for p in \
+            .github/workflows-pending/deobfuscate.yml \
+            .github/workflows-pending/README.md \
+            .github/scripts/run-deob.sh \
+            install-workflows.sh \
+            README.md
+          do
+            if [ -e "$p" ]; then
+              paths+=("$p")
+            fi
+          done
+
+          if [ ${#paths[@]} -eq 0 ]; then
+            echo "no generated files found — nothing to commit"
+            exit 0
+          fi
+
+          echo "staging:"
+          printf '  %s\n' "${paths[@]}"
+
+          git add -A -- "${paths[@]}"
 
           if git diff --cached --quiet; then
             echo "nothing to commit — generated files already match repo"
