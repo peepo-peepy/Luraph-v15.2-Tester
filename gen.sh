@@ -173,7 +173,7 @@ def tokenize(src):
                 toks.append(Token('string', body, line))
                 line += src.count('\n', i, end)
                 i = end + len(close); continue
-        if c in '"\\'':
+        if c in "\"'":
             j, buf = i + 1, []
             esc = {'n':'\n','t':'\t','r':'\r','\\':'\\','"':'"',"'" :"'",'0':'\0'}
             while j < n and src[j] != c:
