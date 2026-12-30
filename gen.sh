@@ -7,23 +7,31 @@
 #   ./gen.sh /path/to/repo   # scaffolds into a target dir
 #
 # Idempotent: re-running overwrites the generated files only.
+#
+# NOTE on .github/workflows/:
+#   Pushing a file under .github/workflows/ requires the token to carry
+#   `workflow` scope. GITHUB_TOKEN cannot carry that scope at all, and most
+#   PATs are created without it. To keep the scaffold pushable with an
+#   ordinary token, the workflow is written to .github/workflows-pending/
+#   and the user moves it into .github/workflows/ once via the GitHub web
+#   UI (or with a workflow-scoped token from their own machine).
 
 set -euo pipefail
 
 TARGET_DIR="${1:-$PWD}"
 TARGET_DIR="$(cd "$TARGET_DIR" && pwd)"
 
-WF_DIR="$TARGET_DIR/.github/workflows"
+WF_STAGING_DIR="$TARGET_DIR/.github/workflows-pending"
 SCRIPT_DIR="$TARGET_DIR/.github/scripts"
 
-mkdir -p "$WF_DIR" "$SCRIPT_DIR"
+mkdir -p "$WF_STAGING_DIR" "$SCRIPT_DIR"
 
 echo "==> scaffolding into $TARGET_DIR"
 
 # ---------------------------------------------------------------------------
-# 1. workflow
+# 1. workflow (staged under workflows-pending/)
 # ---------------------------------------------------------------------------
-cat > "$WF_DIR/deobfuscate.yml" <<'EOF'
+cat > "$WF_STAGING_DIR/deobfuscate.yml" <<'EOF'
 name: Luraph v15.2 Deobfuscate from URL
 
 on:
@@ -130,10 +138,10 @@ jobs:
           retention-days: 14
 EOF
 
-echo "  wrote $WF_DIR/deobfuscate.yml"
+echo "  wrote $WF_STAGING_DIR/deobfuscate.yml"
 
 # ---------------------------------------------------------------------------
-# 2. runner script
+# 2. runner script (safe path — no workflow scope needed)
 # ---------------------------------------------------------------------------
 cat > "$SCRIPT_DIR/run-deob.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -146,7 +154,6 @@ DEPTH="${DEPTH:-4}"
 ENGINE_TIMEOUT="${ENGINE_TIMEOUT:-300}"
 CFG_JSON="${CFG_JSON:-}"
 
-# sanitize the output base name
 OUTPUT_NAME="$(printf '%s' "$OUTPUT_NAME" | tr -c 'A-Za-z0-9._-' '_')"
 [ -n "$OUTPUT_NAME" ] || OUTPUT_NAME="deobfuscated"
 
@@ -198,37 +205,77 @@ chmod +x "$SCRIPT_DIR/run-deob.sh"
 echo "  wrote $SCRIPT_DIR/run-deob.sh"
 
 # ---------------------------------------------------------------------------
-# 3. README
+# 3. install helper (runs locally, moves pending -> active)
 # ---------------------------------------------------------------------------
-cat > "$TARGET_DIR/README.md" <<'EOF'
-# Luraph v15.2 Deobfuscator (GitHub Action)
+cat > "$TARGET_DIR/install-workflows.sh" <<'EOF'
+#!/usr/bin/env bash
+# install-workflows.sh
+#
+# Moves .github/workflows-pending/*.yml into .github/workflows/.
+# Run this from your local clone, then push from a machine whose git
+# credential has `workflow` scope (or use the GitHub web UI to copy).
+set -euo pipefail
 
-Fetches a raw obfuscated script URL, runs the Luraph v15.2 deobfuscation
-pipeline inside a sandboxed Luau runtime, and uploads the lifted Luau plus
-side artifacts.
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+SRC="$ROOT/.github/workflows-pending"
+DST="$ROOT/.github/workflows"
 
-## Usage
+mkdir -p "$DST"
 
-1. Push this repo to GitHub.
-2. **Actions -> Luraph v15.2 Deobfuscate from URL -> Run workflow**.
-3. Fill `script_url` with a raw URL, e.g.:
+shopt -s nullglob
+files=("$SRC"/*.yml "$SRC"/*.yaml)
+if [ ${#files[@]} -eq 0 ]; then
+  echo "no pending workflows to install in $SRC"
+  exit 0
+fi
 
+for f in "${files[@]}"; do
+  base="$(basename "$f")"
+  cp "$f" "$DST/$base"
+  echo "installed .github/workflows/$base"
+done
 
-4. The generated workflow accepts:
-   - `script_url`: raw URL to the input script.
-   - `output_name`: output filename without the extension.
-   - `engine_ref`: engine branch, tag, or commit.
-   - `depth`: nested layers to process.
-   - `engine_timeout`: timeout per sandbox run.
-   - `cfg_json`: optional JSON configuration.
+echo
+echo "next:"
+echo "  git add .github/workflows"
+echo "  git commit -m 'install workflows'"
+echo "  git push"
+echo
+echo "if your push is rejected with 'without workflow scope', either:"
+echo "  - push from a machine with a workflow-scoped PAT, or"
+echo "  - open GitHub web UI -> Add file -> Create new file -> paste contents"
+EOF
 
-5. Download the workflow artifact from the completed Actions run. It contains
-   the downloaded input, generated output, and diagnostic logs when available.
+chmod +x "$TARGET_DIR/install-workflows.sh"
+echo "  wrote $TARGET_DIR/install-workflows.sh"
 
-## Generated files
+# ---------------------------------------------------------------------------
+# 4. staging README (explains the manual move)
+# ---------------------------------------------------------------------------
+cat > "$WF_STAGING_DIR/README.md" <<'EOF'
+# Pending workflows
 
-- `.github/workflows/deobfuscate.yml` — manual deobfuscation workflow.
-- `.github/scripts/run-deob.sh` — fetch and execution wrapper.
-- `README.md` — this usage guide.
+The workflow in this directory is **not active**. GitHub Actions only runs
+files under `.github/workflows/`, so this one sits idle until moved.
 
-Run `./gen.sh` again whenever you want to regenerate these scaffold files.
+Why it is staged here:
+
+- Pushing a file under `.github/workflows/` requires the pushing token to
+  carry `workflow` scope.
+- `GITHUB_TOKEN` (the default token available to Actions) cannot carry
+  `workflow` scope at all — it is a GitHub App installation token with a
+  fixed permission set.
+- Most personal access tokens are created without the `workflow` scope.
+
+So the scaffold job can commit this file safely (it is not under the
+protected path) and you install it once by hand.
+
+## One-time install
+
+From your local clone:
+
+```bash
+./install-workflows.sh
+git add .github/workflows
+git commit -m "install workflows"
+git push
