@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "\${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$ROOT"
 
 # Rebuild generated project files without deleting existing GitHub workflows.
@@ -878,7 +878,7 @@ jobs:
           python-version: "3.11"
       - name: fetch input
         env:
-          RAW_URL: \${{ github.event.inputs.url }}
+          RAW_URL: ${{ github.event.inputs.url }}
         run: |
           set -euo pipefail
           mkdir -p work
@@ -887,11 +887,11 @@ jobs:
           echo "Downloaded $(wc -c < work/input.lua) bytes"
       - name: deobfuscate
         env:
-          ROUNDS: \${{ github.event.inputs.rounds }}
+          ROUNDS: ${{ github.event.inputs.rounds }}
         run: |
           set -euo pipefail
           export PYTHONPATH="$GITHUB_WORKSPACE/src"
-          python -m luraph_deob work/input.lua -o work/deobfuscated.lua --rounds "\${ROUNDS:-2}" -v 2> work/deobf.log
+          python -m luraph_deob work/input.lua -o work/deobfuscated.lua --rounds "${ROUNDS:-2}" -v 2> work/deobf.log
           cat work/deobf.log
       - name: upload artifact
         if: always()
