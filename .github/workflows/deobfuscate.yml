@@ -139,14 +139,36 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+
+      # Cache the portable Luau executables: compiling them is the main
+      # repeat-run cost. The key changes when the engine ref or build script changes.
+      - name: Restore portable Luau binary cache
+        id: luau-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            engine/bin/luau
+            engine/bin/luau-ast
+            engine/bin/luau-portable
+          key: luau-portable-v1-${{ inputs.engine_ref }}-${{ hashFiles('engine/build_luau.py') }}-${{ runner.os }}-${{ runner.arch }}
 
       - name: Build portable Luau binaries
+        if: steps.luau-cache.outputs.cache-hit != 'true'
         working-directory: engine
         run: |
           python3 build_luau.py --portable
           chmod +x bin/luau bin/luau-ast
           if [ -f bin/luau-portable ]; then chmod +x bin/luau-portable; fi
           ls -la bin
+
+      - name: Verify portable Luau binaries
+        working-directory: engine
+        run: |
+          test -x bin/luau
+          test -x bin/luau-ast
+          if [ -f bin/luau-portable ]; then test -x bin/luau-portable; fi
+          ls -lh bin/luau bin/luau-ast
 
       - name: Fetch and deobfuscate
         env:
