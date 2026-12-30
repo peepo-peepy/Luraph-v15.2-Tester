@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# gen.sh — scaffold Lua/Luau deobfuscator GitHub Action
+# gen.sh — scaffold Lua/Luau deobfuscator GitHub Action with Prometheus Medium fallback
 # Generates:
-#   .github/workflows-pending/deobfuscate.yml  (install once)
+#   .github/workflows-pending/deobfuscate.yml
 #   .github/workflows-pending/README.md
 #   .github/scripts/run-deob.sh
 #   install-workflows.sh
@@ -51,6 +51,12 @@ on:
 
       prometheus_ref:
         description: "Prometheus engine ref — pin to a commit SHA"
+        required: false
+        default: "main"
+        type: string
+
+      dumper_ref:
+        description: "Prometheus-WeAre-Devs-Dumper ref — pin to a commit SHA"
         required: false
         default: "main"
         type: string
@@ -125,13 +131,27 @@ jobs:
           path: engine
           fetch-depth: 1
 
-      - name: Checkout Prometheus deobfuscator (original, no fork)
+      - name: Checkout Prometheus deobfuscator (biggesttard)
         uses: actions/checkout@v4
         with:
           repository: biggesttard/prometheus-deobfuscator
           ref: ${{ inputs.prometheus_ref }}
           path: engine-prometheus
           fetch-depth: 1
+
+      - name: Checkout Prometheus-WeAre-Devs-Dumper (Medium fallback)
+        uses: actions/checkout@v4
+        with:
+          repository: hutaoshusband/Prometheus-WeAre-Devs-Dumper
+          ref: ${{ inputs.dumper_ref }}
+          path: dumper-medium
+          fetch-depth: 1
+
+      - name: Install Lua 5.1 for dumper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.1
+          lua5.1 -v
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -338,13 +358,12 @@ run_luraph() {
 }
 
 # ---------------------------------------------------------------------------
-# prometheus path — original biggesttard engine, no fork
+# prometheus path — biggesttard engine first, Medium fallback to dumper
 # ---------------------------------------------------------------------------
 run_prometheus() {
-  echo "==> running Prometheus deobfuscation"
+  echo "==> running Prometheus deobfuscation (biggesttard engine)"
   find engine-prometheus -maxdepth 2 -type f -newer "$WORK_DIR/input.luau" 2>/dev/null | sort > "$LOG_DIR/before-prom.txt" || true
 
-  # Prometheus --timeout is milliseconds
   PROM_TIMEOUT_MS=$(( ENGINE_TIMEOUT * 1000 ))
 
   set +e
@@ -357,14 +376,44 @@ run_prometheus() {
   set -e
 
   if [ "$PROM_EXIT" -ne 0 ]; then
-    # The engine fails Medium with a clear error about newproxy cells in a
-    # flattened dispatcher. Weak / Cff / Vmify / Minify / Strong lift normally.
+    # Medium signature: newproxy cells inside a flattened dispatcher.
     if grep -qiE 'newproxy|flattened dispatcher|Medium.*not (yet )?solved|not.*Medium' "$LOG_DIR/deob.log"; then
-      echo "::warning::Prometheus Medium level is not supported by the current engine — skipping"
+      echo "::warning::Prometheus Medium detected — biggesttard engine cannot lift it"
       echo "MEDIUM_UNSUPPORTED" > "$LOG_DIR/prom-status.txt"
-      # Remove any partial output so the commit step does not pick it up
       rm -f "$OUT_DIR/${OUTPUT_NAME}.lua"
-      return 0
+
+      echo "==> trying Medium fallback: Prometheus-WeAre-Devs-Dumper"
+      if [ -d "$ROOT_DIR/dumper-medium" ] && [ -f "$ROOT_DIR/dumper-medium/deobfuscator.py" ]; then
+        DUMPER_OUTPUT="$WORK_DIR/input.luau.deobf.lua"
+        rm -f "$DUMPER_OUTPUT" "$WORK_DIR/input.luau.report.txt"
+
+        set +e
+        (
+          cd "$ROOT_DIR/dumper-medium"
+          python3 deobfuscator.py "$WORK_DIR/input.luau"
+        ) 2>&1 | tee "$LOG_DIR/dumper-medium.log"
+        DUMPER_EXIT=${PIPESTATUS[0]}
+        set -e
+
+        if [ -s "$DUMPER_OUTPUT" ]; then
+          cp "$DUMPER_OUTPUT" "$OUT_DIR/${OUTPUT_NAME}.lua"
+          if [ "$DUMPER_EXIT" -ne 0 ]; then
+            echo "::warning::Medium dumper returned $DUMPER_EXIT but produced a non-empty reconstruction"
+          fi
+          echo "==> Medium fallback produced $OUT_DIR/${OUTPUT_NAME}.lua"
+          echo "OK_MEDIUM_DUMPER" > "$LOG_DIR/prom-status.txt"
+          return 0
+        else
+          echo "::warning::Medium fallback dumper exited $DUMPER_EXIT and produced no reconstruction"
+          echo "MEDIUM_FALLBACK_FAILED" > "$LOG_DIR/prom-status.txt"
+          rm -f "$OUT_DIR/${OUTPUT_NAME}.lua"
+          return 0   # do not fail the run; the artifact still has the logs
+        fi
+      else
+        echo "::warning::dumper-medium checkout missing — cannot run Medium fallback"
+        echo "MEDIUM_NO_DUMPER" > "$LOG_DIR/prom-status.txt"
+        return 0
+      fi
     else
       echo "::error::Prometheus deobfuscation failed (exit $PROM_EXIT)"
       echo "FAILED" > "$LOG_DIR/prom-status.txt"
@@ -396,8 +445,8 @@ echo "==> build/libs contents:"
 ls -lh "$OUT_DIR" || true
 
 if ! ls "$OUT_DIR"/*.lua >/dev/null 2>&1; then
-  echo "::error::no .lua produced — check logs/deob.log"
-  exit 1
+  echo "::warning::no .lua produced — check logs/deob.log and logs/dumper-medium.log"
+  # do not hard fail for Medium fallback attempts; artifact still uploads
 fi
 
 # ---------------------------------------------------------------------------
@@ -474,3 +523,8 @@ cat > "$WF_DIR/README.md" <<'WREADME_EOF'
 
 Install once:
 
+```bash
+./install-workflows.sh
+git add .github/workflows
+git commit -m "install workflows"
+git push
