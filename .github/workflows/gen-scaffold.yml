@@ -21,7 +21,7 @@ on:
       - ".github/workflows/gen-scaffold.yml"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: gen-scaffold-${{ github.ref }}
@@ -29,29 +29,47 @@ concurrency:
 
 jobs:
   scaffold:
-    name: Run gen.sh
+    name: Run gen.sh and commit scaffold
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - name: Checkout
+      - name: Preflight — verify WORKFLOW_TOKEN exists
+        env:
+          TOKEN: ${{ secrets.WORKFLOW_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TOKEN:-}" ]; then
+            echo "::error::WORKFLOW_TOKEN secret is not set."
+            echo "::error::Create a classic PAT with 'repo' + 'workflow' scopes"
+            echo "::error::(or a fine-grained PAT with Contents:write + Workflows:write)"
+            echo "::error::and add it as repository secret WORKFLOW_TOKEN."
+            exit 1
+          fi
+          echo "WORKFLOW_TOKEN present (${#TOKEN} chars)"
+
+      - name: Checkout (with WORKFLOW_TOKEN)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.WORKFLOW_TOKEN }}
+          ref: ${{ github.ref_name }}
+          persist-credentials: true
 
       - name: Diagnostics
         run: |
-          echo "event      : ${{ github.event_name }}"
-          echo "ref        : ${{ github.ref }}"
-          echo "ref_name   : ${{ github.ref_name }}"
-          echo "sha        : ${{ github.sha }}"
-          echo "workspace  : $GITHUB_WORKSPACE"
-          echo "--- top-level tree ---"
+          set -euo pipefail
+          echo "event     : ${{ github.event_name }}"
+          echo "ref       : ${{ github.ref }}"
+          echo "ref_name  : ${{ github.ref_name }}"
+          echo "sha       : ${{ github.sha }}"
+          echo "actor     : ${{ github.actor }}"
+          echo "--- tree ---"
           ls -la
-          echo "--- presence check ---"
+          echo "--- presence ---"
           test -f gen.sh && echo "gen.sh            : present" || echo "gen.sh            : MISSING"
-          test -f .github/workflows/gen-scaffold.yml && echo "workflow file     : present" || echo "workflow file     : MISSING"
+          echo "--- remote auth check ---"
+          git config --get remote.origin.url
           echo "--- input values ---"
           echo "target_dir : '${{ inputs.target_dir }}'"
           echo "commit_back: '${{ inputs.commit_back }}'"
@@ -69,11 +87,9 @@ jobs:
           TARGET_DIR: ${{ inputs.target_dir }}
         run: |
           set -euo pipefail
-          echo "==> before gen.sh"
-          git status --short || true
           echo "==> running gen.sh"
           ./gen.sh "${TARGET_DIR:-.}"
-          echo "==> after gen.sh"
+          echo "==> git status after gen.sh"
           git status --short
           echo "==> generated files"
           ls -la .github/workflows/ .github/scripts/ 2>/dev/null || true
@@ -95,8 +111,11 @@ jobs:
 
       - name: Commit generated files
         if: ${{ github.event_name == 'push' || inputs.commit_back == true }}
+        env:
+          TOKEN: ${{ secrets.WORKFLOW_TOKEN }}
         run: |
           set -euo pipefail
+
           git config user.name  "spinach-bot"
           git config user.email "spinach-bot@users.noreply.github.com"
 
@@ -108,4 +127,7 @@ jobs:
           fi
 
           git commit -m "chore: scaffold luraph v15.2 deobfuscator [skip ci]"
-          git push origin "HEAD:${{ github.ref_name }}"
+
+          # explicit push using the PAT, so we do not rely on checkout state
+          git push "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}.git" \
+            "HEAD:${{ github.ref_name }}"
