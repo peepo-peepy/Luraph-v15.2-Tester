@@ -1,0 +1,154 @@
+name: Luraph v15.2 Deobfuscate from URL
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_url:
+        description: "Raw URL of the obfuscated .lua/.luau file"
+        required: true
+        type: string
+      output_name:
+        description: "Base name for the output file"
+        required: false
+        default: "deobfuscated"
+        type: string
+      engine_ref:
+        description: "Engine repo ref — pin to a commit SHA for reproducibility"
+        required: false
+        default: "main"
+        type: string
+      depth:
+        description: "Nested VM layers to follow"
+        required: false
+        default: "4"
+        type: string
+      engine_timeout:
+        description: "Seconds per sandbox run"
+        required: false
+        default: "300"
+        type: string
+      devirt_root_seq:
+        description: "DEVIRT_ROOT_SEQ — proto seq to lift from, e.g. 29 or 33,29,32"
+        required: false
+        default: "29"
+        type: string
+      devirt_rounds:
+        description: "Devirtualizer constant-collection rounds"
+        required: false
+        default: "600"
+        type: string
+      max_runs:
+        description: "Max sandbox run attempts to disable anti-tamper traps"
+        required: false
+        default: "20"
+        type: string
+      cfg_json:
+        description: 'Optional sandbox config JSON, e.g. {"__superz_game_id":123}'
+        required: false
+        default: ""
+        type: string
+      commit_back:
+        description: "Commit build/libs/ output back to the repository"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: luraph-deob-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deobfuscate:
+    name: Fetch raw URL -> deobfuscate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout workflow repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Checkout Luraph v15.2 engine
+        uses: actions/checkout@v4
+        with:
+          repository: yooohubyooodev-serverscript/Luraph-v15.2-Deobfuscator
+          ref: ${{ inputs.engine_ref }}
+          path: engine
+          fetch-depth: 1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build portable Luau binaries
+        working-directory: engine
+        run: |
+          python3 build_luau.py --portable
+          chmod +x bin/luau bin/luau-ast
+          if [ -f bin/luau-portable ]; then chmod +x bin/luau-portable; fi
+          ls -la bin
+
+      - name: Fetch and deobfuscate
+        env:
+          SCRIPT_URL: ${{ inputs.script_url }}
+          OUTPUT_NAME: ${{ inputs.output_name }}
+          DEPTH: ${{ inputs.depth }}
+          ENGINE_TIMEOUT: ${{ inputs.engine_timeout }}
+          DEVIRT_ROOT_SEQ: ${{ inputs.devirt_root_seq }}
+          DEVIRT_ROUNDS: ${{ inputs.devirt_rounds }}
+          MAX_RUNS: ${{ inputs.max_runs }}
+          CFG_JSON: ${{ inputs.cfg_json }}
+          PYTHON_BIN: python3
+        run: bash .github/scripts/run-deob.sh
+
+      - name: Commit deobfuscated output to repo
+        if: ${{ always() && inputs.commit_back == true }}
+        run: |
+          set -euo pipefail
+
+          if [ ! -d build/libs ]; then
+            echo "build/libs/ does not exist — nothing to commit"
+            exit 0
+          fi
+
+          if ! ls build/libs/*.lua >/dev/null 2>&1; then
+            echo "build/libs/ has no .lua files — nothing to commit"
+            exit 0
+          fi
+
+          git config user.name  "spinach-bot"
+          git config user.email "spinach-bot@users.noreply.github.com"
+
+          git add -A -- build/libs/
+
+          if git diff --cached --quiet; then
+            echo "no changes in build/libs/ — already up to date"
+            exit 0
+          fi
+
+          git commit -m "chore: deobfuscated output for ${{ inputs.output_name }} [skip ci]"
+          git pull --rebase origin "${{ github.ref_name }}" || true
+          git push origin "HEAD:${{ github.ref_name }}"
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: luraph-deob-${{ github.run_number }}
+          path: |
+            work/
+            build/
+            logs/
+          if-no-files-found: warn
+          retention-days: 14
